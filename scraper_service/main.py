@@ -1,9 +1,11 @@
 import logging
 import os
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
@@ -172,23 +174,39 @@ def main() -> None:
     logger.info("Independent scraper service started; interval=%s seconds", INTERVAL)
     next_built_in_scan = 0.0
     next_site_scan = 0.0
+    last_daily_scan_date = None
+    tz = ZoneInfo(os.getenv("APP_TIMEZONE", "Africa/Harare"))
+    daily_hour = int(os.getenv("DAILY_SCRAPE_HOUR", "8"))
+
     while True:
         now = time.monotonic()
-        if now >= next_built_in_scan:
-            if not INTERNAL_TOKEN:
-                logger.error("INTERNAL_API_TOKEN must be configured")
-            else:
-                next_built_in_scan = now + INTERVAL
-                try:
-                    _run_source("VacancyMail", scrape_vacancymail)
-                    _run_source("VacancyBox", scrape_vacancybox)
-                    for url in ENTREPRENEURSHIP_SOURCES:
-                        _run_source(
-                            f"Entrepreneurship source {url}",
-                            lambda source_url=url: scrape_entrepreneurship_source(source_url),
-                        )
-                except Exception:
-                    logger.exception("Built-in scraper cycle failed; the next cycle will retry")
+        now_dt = datetime.now(tz)
+        current_date_str = now_dt.strftime("%Y-%m-%d")
+
+        # Daily scheduled morning scan for VacancyMail & built-in sources
+        is_daily_due = (
+            now_dt.hour >= daily_hour
+            and last_daily_scan_date != current_date_str
+        )
+
+        if (now >= next_built_in_scan or is_daily_due) and INTERNAL_TOKEN:
+            next_built_in_scan = now + INTERVAL
+            if is_daily_due:
+                last_daily_scan_date = current_date_str
+                logger.info("Triggering scheduled daily VacancyMail scan for %s", current_date_str)
+            try:
+                _run_source("VacancyMail", scrape_vacancymail)
+                _run_source("VacancyBox", scrape_vacancybox)
+                for url in ENTREPRENEURSHIP_SOURCES:
+                    _run_source(
+                        f"Entrepreneurship source {url}",
+                        lambda source_url=url: scrape_entrepreneurship_source(source_url),
+                    )
+            except Exception:
+                logger.exception("Built-in scraper cycle failed; the next cycle will retry")
+        elif not INTERNAL_TOKEN:
+            logger.error("INTERNAL_API_TOKEN must be configured")
+
         if now >= next_site_scan:
             next_site_scan = now + 60
             try:

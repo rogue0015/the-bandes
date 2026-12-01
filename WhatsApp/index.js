@@ -178,49 +178,93 @@ client.on("message", async (message) => {
   try {
     if (message.fromMe || message.isStatus) return;
     const chat = await message.getChat();
+    const sender = String(message.author || message.from || "");
+    const feliPhone = String(process.env.WHATSAPP_FELI_PHONE || "").replace(/\D/g, "");
+    const isDirectFromFeli = !chat.isGroup && feliPhone && sender.includes(feliPhone);
+
     if (isTargetChannel(chat)) {
       targetChannelFound = true;
       if (lastError?.startsWith("Configured WhatsApp channel")) lastError = null;
       await queueChannelPost(message, chat, true);
       return;
     }
-    if (!isTargetGroup(chat)) return;
-    targetGroupFound = true;
-    if (lastError?.startsWith("Configured WhatsApp group")) lastError = null;
+
+    if (!isTargetGroup(chat) && !isDirectFromFeli) return;
+    if (isTargetGroup(chat)) {
+      targetGroupFound = true;
+      if (lastError?.startsWith("Configured WhatsApp group")) lastError = null;
+    }
+
     const body = String(message.body || "");
     const urls = [...new Set((body.match(urlPattern) || [])
       .map((url) => url.replace(/[.,;:!?)}\]]+$/, "")))].slice(0, 10);
     const completionCommand = /^(applied|done)[.!]?$/i.test(body.trim());
+    const isCalendarCommand = /^(\/calendar|calendar|!calendar)$/i.test(body.trim());
     let quotedMessage = null;
     if (completionCommand && message.hasQuotedMsg) {
       const quoted = await message.getQuotedMessage();
       quotedMessage = String(quoted.body || "").slice(0, 10000);
     }
-    if (!urls.length && (!completionCommand || !quotedMessage)) return;
+
+    // Group media extraction or Feli direct message or links/commands
+    const hasMedia = Boolean(message.hasMedia);
+    if (!urls.length && !completionCommand && !isCalendarCommand && !hasMedia && !isDirectFromFeli) {
+      return;
+    }
+
     const messageId = message.id._serialized;
     if (pendingMessages.some((item) => item.message_id === messageId)) return;
     if (pendingMessages.length >= 10000) {
       throw new Error("The local WhatsApp intake queue is full");
     }
+
+    let mediaAttachments = [];
+    if (hasMedia) {
+      try {
+        const downloaded = await message.downloadMedia();
+        if (downloaded && downloaded.data) {
+          mediaAttachments = [{
+            mime_type: downloaded.mimetype,
+            data: downloaded.data,
+            filename: downloaded.filename || null,
+          }];
+        }
+      } catch (mediaErr) {
+        console.warn("Could not download message media attachment:", mediaErr.message);
+      }
+    }
+
     pendingMessages.push({
       chat_id: chat.id._serialized,
       message_id: messageId,
-      chat_name: chat.name,
-      sender: message.author || message.from,
+      chat_name: chat.name || (isDirectFromFeli ? "Feli DM" : "WhatsApp Chat"),
+      sender,
       message: body.slice(0, 10000),
       urls,
       quoted_message: quotedMessage,
+      media: mediaAttachments,
+      is_direct: isDirectFromFeli,
     });
     await persistPendingMessages();
-    const linkCount = urls.length;
-    try {
-      await message.reply(
-        `Got ${linkCount === 1 ? "the link" : `${linkCount} links`}. ` +
-        "I'm checking the page and extracting the opportunity details now."
-      );
-    } catch (error) {
-      console.error("Could not send the WhatsApp link acknowledgement:", error.message);
+
+    if (urls.length && isTargetGroup(chat)) {
+      const linkCount = urls.length;
+      try {
+        await message.reply(
+          `Got ${linkCount === 1 ? "the link" : `${linkCount} links`}. ` +
+          "I'm checking the page and extracting the opportunity details now."
+        );
+      } catch (error) {
+        console.error("Could not send the WhatsApp link acknowledgement:", error.message);
+      }
+    } else if (hasMedia && isTargetGroup(chat)) {
+      try {
+        await message.reply("Got the document/media. Analyzing for opportunity details and deadlines now...");
+      } catch (error) {
+        console.error("Could not send media acknowledgement:", error.message);
+      }
     }
+
     await forwardPendingMessages();
   } catch (error) {
     lastError = "Could not forward a WhatsApp message to the backend";
@@ -282,8 +326,8 @@ async function forwardPendingMessages() {
       ];
       if (pending.chat_id && replies.length) {
         const chat = await client.getChatById(pending.chat_id);
-        if (!isTargetGroup(chat)) {
-          throw new Error("Queued reply does not belong to the configured group");
+        if (!isTargetGroup(chat) && !pending.is_direct) {
+          throw new Error("Queued reply does not belong to the configured group or allowed direct chat");
         }
         const text = replies.join("\n\n").slice(0, 10000);
         await chat.sendMessage(
@@ -336,14 +380,10 @@ app.get("/qr", (request, response) => {
   return response.json({ qr: qrDataUrl });
 });
 
-app.post("/start", (request, response) => {
-  if (!isAuthorized(request.get("X-Internal-Token"))) {
-    return response.status(401).json({ error: "Unauthorized" });
-  }
+function startWhatsApp() {
   if (ready || state === "qr" || state === "connecting" || state === "starting") {
-    return response.json({ state, connected: ready });
+    return { state, connected: ready };
   }
-  if (!queueReady) return response.status(503).json({ error: "WhatsApp service is still starting" });
   startedByUser = true;
   state = "starting";
   lastError = null;
@@ -358,7 +398,16 @@ app.post("/start", (request, response) => {
       console.error(lastError, error.message);
       scheduleReconnect();
     });
-  return response.json({ state });
+  return { state };
+}
+
+app.post("/start", (request, response) => {
+  if (!isAuthorized(request.get("X-Internal-Token"))) {
+    return response.status(401).json({ error: "Unauthorized" });
+  }
+  if (!queueReady) return response.status(503).json({ error: "WhatsApp service is still starting" });
+  const result = startWhatsApp();
+  return response.json(result);
 });
 
 function channelPostUrl(channel, message) {
@@ -548,4 +597,9 @@ loadPendingMessages().catch((error) => {
   console.error(lastError, error.message);
 }).then(() => {
   queueReady = true;
+  const autoStart = String(process.env.WHATSAPP_AUTO_START || "true").toLowerCase() !== "false";
+  if (autoStart) {
+    console.log("Auto-starting WhatsApp client...");
+    startWhatsApp();
+  }
 });

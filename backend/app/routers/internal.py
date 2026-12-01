@@ -10,13 +10,19 @@ from ..config import settings
 from ..database import connection
 from ..schemas import ScrapedOpportunity, WhatsAppChannelPost, WhatsAppInbound
 from ..security import require_internal_token
-from ..services.extractor import extract_channel_post, extract_opportunity
+from ..services.extractor import (
+    ask_feli_ai,
+    extract_channel_post,
+    extract_group_media,
+    extract_opportunity,
+)
 from ..services.notifications import enqueue_notification
 from ..services.opportunities import (
     complete_opportunity_by_url,
     format_group_reply,
     format_summary,
     get_opportunity_by_source_ref,
+    list_opportunities,
     save_opportunity,
 )
 
@@ -46,6 +52,47 @@ def receive_whatsapp_message(
 ) -> dict:
     _authorized(token)
     command = body.message.strip().rstrip(".!").casefold()
+
+    # 1. Feli direct conversation approach
+    feli_phone = "".join(ch for ch in settings.whatsapp_feli_phone if ch.isdigit())
+    sender_clean = "".join(ch for ch in body.sender if ch.isdigit())
+    if body.is_direct or (feli_phone and feli_phone in sender_clean):
+        ai_reply = ask_feli_ai(body.message)
+        return {
+            "processed": 1,
+            "completion": {"updated": False, "reply": ai_reply},
+            "results": [],
+        }
+
+    # 2. /calendar command
+    if command in {"/calendar", "calendar", "!calendar"}:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with connection() as conn:
+            rows = conn.execute(
+                """SELECT title, deadline, matched_recipient FROM opportunities
+                   WHERE status = 'active' AND record_type = 'opportunity'
+                     AND deadline >= ?
+                   ORDER BY deadline ASC LIMIT 15""",
+                (now_iso,),
+            ).fetchall()
+        if not rows:
+            cal_reply = "📅 No upcoming deadlines or events scheduled on the calendar right now."
+        else:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(settings.timezone)
+            lines = ["📅 Bandes Upcoming Calendar & Deadlines:"]
+            for row in rows:
+                dt = datetime.fromisoformat(row["deadline"]).astimezone(tz)
+                date_str = dt.strftime("%d %b %Y")
+                target = f" ({row['matched_recipient']})" if row["matched_recipient"] else ""
+                lines.append(f"• {date_str} - {row['title']}{target}")
+            cal_reply = "\n".join(lines)
+        return {
+            "processed": 1,
+            "completion": {"updated": False, "reply": cal_reply},
+            "results": [],
+        }
+
     if command in {"applied", "done"}:
         quoted_url = _quoted_source_url(body.quoted_message)
         if not quoted_url:
@@ -78,7 +125,37 @@ def receive_whatsapp_message(
             },
             "results": [],
         }
+
     results = []
+
+    # 3. Handle media sent in group
+    if body.media:
+        try:
+            extracted = extract_group_media(
+                message=body.message,
+                media=[m.model_dump() for m in body.media],
+                urls=[str(u) for u in body.urls],
+                sender=body.sender,
+            )
+            record, created = save_opportunity(extracted)
+            results.append(
+                {
+                    "url": record["canonical_url"],
+                    "id": record["id"],
+                    "created": created,
+                    "reply": format_group_reply(record, created),
+                }
+            )
+        except Exception as exc:
+            logger.warning("Could not process group media message: %s", exc)
+            results.append(
+                {
+                    "url": "media",
+                    "created": False,
+                    "reply": "Received document/media. I've noted it, but couldn't parse structured opportunity details.",
+                }
+            )
+
     for url in dict.fromkeys(str(item) for item in body.urls):
         try:
             extracted = extract_opportunity(url)
@@ -175,15 +252,17 @@ def receive_scraped_opportunity(
             if body.matched_recipient == "Brandon"
             else ""
         )
-        prefix = (
-            "Entrepreneurship opportunity"
-            if is_entrepreneurship
-            else "Website opportunity"
-            if is_managed_site and body.matched_recipient is None
-            else f"Job match for {body.matched_recipient}"
-        )
+        if body.matched_recipient:
+            prefix = f"🎯 TARGET OPPORTUNITY FOR [{body.matched_recipient.upper()}]"
+        elif is_entrepreneurship:
+            prefix = "Entrepreneurship opportunity"
+        elif is_managed_site:
+            prefix = "Website opportunity"
+        else:
+            prefix = "New opportunity"
+
         if body.match_reason and not is_entrepreneurship:
-            prefix += f" ({body.match_reason})"
+            prefix += f" (Why: {body.match_reason})"
         if recipient_phone:
             enqueue_notification(
                 f"opportunity-summary:{record['id']}",

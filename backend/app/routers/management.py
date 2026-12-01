@@ -57,13 +57,40 @@ def _whatsapp_request(method: str, path: str):
         )
     except requests.RequestException as exc:
         logger.warning("WhatsApp service is unavailable: %s", exc)
+        if path == "/status":
+            return {
+                "state": "stopped",
+                "connected": False,
+                "error": "WhatsApp service is starting up or not running yet",
+                "target_group": settings.whatsapp_group_name,
+                "target_group_found": False,
+                "target_channel": settings.whatsapp_channel_name,
+                "target_channel_found": False,
+            }
         raise HTTPException(status_code=503, detail="WhatsApp service is not reachable") from exc
     if response.status_code == 404 and path == "/qr":
         return {"qr": None}
     if response.status_code >= 400:
+        if path == "/status":
+            return {
+                "state": "stopped",
+                "connected": False,
+                "error": "WhatsApp service is initializing",
+                "target_group": settings.whatsapp_group_name,
+                "target_group_found": False,
+                "target_channel": settings.whatsapp_channel_name,
+                "target_channel_found": False,
+            }
+        error_msg = "WhatsApp service is not ready"
+        try:
+            body = response.json()
+            if isinstance(body, dict) and body.get("error"):
+                error_msg = body["error"]
+        except Exception:
+            pass
         raise HTTPException(
             status_code=503,
-            detail="WhatsApp service is not ready",
+            detail=error_msg,
         )
     try:
         return response.json()

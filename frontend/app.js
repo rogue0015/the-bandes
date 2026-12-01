@@ -78,11 +78,12 @@ async function showDashboard(user) {
   serviceTools.classList.toggle("hidden", !user.can_manage_services);
   setupRestricted.classList.toggle("hidden", user.can_manage_services);
   activateTab(dashboardTabs[0]);
-  await Promise.all([loadOpportunities(), loadReminders()]);
+  await Promise.all([loadOpportunities(), loadReminders(), loadSentMessages()]);
   if (dashboardRefresh) clearInterval(dashboardRefresh);
   dashboardRefresh = setInterval(() => {
     loadOpportunities();
     loadReminders();
+    loadSentMessages();
   }, 30000);
   if (user.can_manage_services) {
     await Promise.all([refreshWhatsAppStatus(), loadSites()]);
@@ -170,6 +171,48 @@ function renderReminders(items) {
     badge.textContent = status;
     card.append(details, badge);
     reminderList.append(card);
+  }
+}
+
+function renderSentMessages(items) {
+  const list = document.querySelector("#sent-list");
+  const empty = document.querySelector("#sent-empty");
+  if (!list || !empty) return;
+  list.replaceChildren();
+  empty.classList.toggle("hidden", items.length > 0);
+  for (const item of items) {
+    const card = document.createElement("article");
+    card.className = "reminder-card";
+    const details = document.createElement("div");
+    details.className = "reminder-details";
+    const heading = document.createElement("strong");
+    const target = item.broadcast ? "WhatsApp Group" : (item.recipients || []).join(", ") || "Direct Message";
+    heading.textContent = `To: ${target}`;
+    const text = document.createElement("p");
+    text.className = "card-summary";
+    text.style.margin = "4px 0";
+    text.textContent = item.message;
+    const meta = document.createElement("span");
+    meta.textContent = `${item.idempotency_key} · ${formatSchedule(item.updated_at || item.scheduled_at)}`;
+    details.append(heading, text, meta);
+    const badge = document.createElement("span");
+    badge.className = `reminder-status ${escapeText(item.status)}`;
+    badge.textContent = item.status;
+    card.append(details, badge);
+    list.append(card);
+  }
+}
+
+async function loadSentMessages() {
+  const error = document.querySelector("#sent-error");
+  if (!error) return;
+  error.textContent = "";
+  try {
+    const data = await api("/api/reminders/sent");
+    renderSentMessages(data.items);
+  } catch (requestError) {
+    error.textContent = requestError.message;
+    if (requestError.message.includes("sign in")) showLogin();
   }
 }
 

@@ -38,6 +38,7 @@
         <nav class="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
           <button id="tab-setup" class="dashboard-tab" type="button" role="tab" aria-selected="true" aria-controls="panel-setup" tabindex="0">Setup</button>
           <button id="tab-data" class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-data" tabindex="-1">Data received</button>
+          <button id="tab-sent" class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-sent" tabindex="-1">Sent messages</button>
           <button id="tab-settings" class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
         </nav>
         <section id="panel-setup" class="tab-panel" role="tabpanel" aria-labelledby="tab-setup">
@@ -124,6 +125,19 @@
           <div id="reminder-list" class="reminder-list"></div>
           <p id="reminder-empty" class="empty-state hidden">No reminders are scheduled yet.</p>
         </section>
+        </section>
+        <section id="panel-sent" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-sent" tabindex="0">
+          <section class="registry" aria-labelledby="sent-title">
+            <div class="registry-header">
+              <div>
+                <h2 id="sent-title">Sent messages & reminders</h2>
+                <p class="muted">History of outgoing notifications, greetings, opportunity summaries, and reminders.</p>
+              </div>
+            </div>
+            <p id="sent-error" class="form-error" role="alert"></p>
+            <div id="sent-list" class="reminder-list"></div>
+            <p id="sent-empty" class="empty-state hidden">No outgoing messages recorded yet.</p>
+          </section>
         </section>
         <section id="panel-settings" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-settings" tabindex="0">
           <article class="settings-card">

@@ -154,3 +154,35 @@ def process_pending_notifications() -> None:
             _finish(item["id"], str(exc))
         else:
             _finish(item["id"], None)
+
+
+def list_sent_messages(limit: int = 100) -> list[dict]:
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT id, idempotency_key, message, recipients_json, broadcast, status,
+                      attempts, scheduled_at, updated_at, last_error
+               FROM notification_outbox
+               ORDER BY updated_at DESC, id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        items = []
+        for row in rows:
+            try:
+                recipients = json.loads(row["recipients_json"])
+            except (TypeError, json.JSONDecodeError):
+                recipients = []
+            items.append(
+                {
+                    "id": row["id"],
+                    "idempotency_key": row["idempotency_key"],
+                    "message": row["message"],
+                    "recipients": recipients,
+                    "broadcast": bool(row["broadcast"]),
+                    "status": row["status"],
+                    "attempts": row["attempts"],
+                    "scheduled_at": row["scheduled_at"],
+                    "updated_at": row["updated_at"],
+                    "last_error": row["last_error"],
+                }
+            )
+        return items

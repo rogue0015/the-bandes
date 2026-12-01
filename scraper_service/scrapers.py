@@ -21,29 +21,65 @@ REQUEST_TIMEOUT = 15
 MAX_PAGE_BYTES = 2_000_000
 DATE_PATTERN = re.compile(
     r"\b(?:deadline|closing date|apply by|applications close|due date)"
-    r"[^.\n]{0,80}?(\d{1,2}[/-]\d{1,2}[/-]20\d{2}|20\d{2}-\d{2}-\d{2})",
+    r"[^.\n]{0,120}?(\d{1,2}[/-]\d{1,2}[/-]20\d{2}|20\d{2}-\d{2}-\d{2})",
     re.IGNORECASE,
+)
+MONTHS_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10,
+    "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+_MONTH_REGEX = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+NATURAL_DATE_PATTERNS = (
+    re.compile(rf"\b(?:deadline|closing date|apply by|applications close|due date)[^.\n]{{0,120}}?\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_REGEX})(?:\s+(20\d{{2}}))?\b", re.IGNORECASE),
+    re.compile(rf"\b(?:deadline|closing date|apply by|applications close|due date)[^.\n]{{0,120}}?\b({_MONTH_REGEX})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(20\d{{2}}))?\b", re.IGNORECASE),
 )
 
 
 def _deadline(text: str) -> str | None:
     match = DATE_PATTERN.search(text)
-    if not match:
-        return None
-    value = match.group(1)
-    try:
-        date = (
-            datetime.strptime(value, "%Y-%m-%d")
-            if "-" in value and value[:4].isdigit()
-            else datetime.strptime(value.replace("/", "-"), "%d-%m-%Y")
-        )
-        return datetime.combine(
-            date.date(),
-            datetime_time(23, 59),
-            tzinfo=ZoneInfo(os.getenv("APP_TIMEZONE", "Africa/Harare")),
-        ).isoformat()
-    except ValueError:
-        return None
+    tz = ZoneInfo(os.getenv("APP_TIMEZONE", "Africa/Harare"))
+    if match:
+        value = match.group(1)
+        try:
+            date = (
+                datetime.strptime(value, "%Y-%m-%d")
+                if "-" in value and value[:4].isdigit()
+                else datetime.strptime(value.replace("/", "-"), "%d-%m-%Y")
+            )
+            return datetime.combine(
+                date.date(),
+                datetime_time(23, 59),
+                tzinfo=tz,
+            ).isoformat()
+        except ValueError:
+            pass
+
+    current_year = datetime.now(tz).year
+    for pattern in NATURAL_DATE_PATTERNS:
+        nat_match = pattern.search(text)
+        if not nat_match:
+            continue
+        if pattern is NATURAL_DATE_PATTERNS[0]:
+            day_str, month_str, year_str = nat_match.groups()
+        else:
+            month_str, day_str, year_str = nat_match.groups()
+        month = MONTHS_MAP.get(month_str.lower())
+        if not month:
+            continue
+        day = int(day_str)
+        year = int(year_str) if year_str else current_year
+        try:
+            return datetime.combine(
+                datetime(year, month, day).date(),
+                datetime_time(23, 59),
+                tzinfo=tz,
+            ).isoformat()
+        except ValueError:
+            pass
+
+    return None
 
 
 def _parse_listing(html: str, base_url: str, source: str) -> list[dict]:

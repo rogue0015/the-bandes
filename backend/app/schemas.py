@@ -24,8 +24,10 @@ class WhatsAppInbound(BaseModel):
     chat_name: str = Field(max_length=200)
     sender: str = Field(max_length=100)
     message: str = Field(max_length=10_000)
-    urls: list[HttpUrl] = Field(max_length=10)
+    urls: list[HttpUrl] = Field(default_factory=list, max_length=10)
     quoted_message: str | None = Field(default=None, max_length=10_000)
+    media: list["WhatsAppMediaAttachment"] = Field(default_factory=list, max_length=5)
+    is_direct: bool = False
 
 
 class WhatsAppMediaAttachment(BaseModel):

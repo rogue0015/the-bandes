@@ -35,6 +35,7 @@ class Settings:
     ).strip().lower()
     scraper_interval_seconds = max(900, int(os.getenv("SCRAPER_INTERVAL_SECONDS", "21600")))
     gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
 
     @classmethod
     def database_file(cls) -> Path:

@@ -638,4 +638,42 @@ def test_scheduled_notification_is_held_until_due(monkeypatch, tmp_path):
         ).fetchone()
     assert datetime.fromisoformat(row["scheduled_at"]) == when
     assert row["status"] == "pending"
+
+
+def test_natural_language_deadline_extraction():
+    from app.services.extractor import _parse_deadline
+    assert _parse_deadline("The application deadline is 30 November 2026.") == "2026-11-30T23:59:00+02:00"
+    assert _parse_deadline("Closing date is 25 Dec 2026.") == "2026-12-25T23:59:00+02:00"
+    assert _parse_deadline("Please apply by 15th January 2027.") == "2027-01-15T23:59:00+02:00"
+
+
+def test_feli_ai_dm_conversation():
+    from app.services.extractor import ask_feli_ai
+    response = ask_feli_ai("Hello, what should I do today?")
+    assert isinstance(response, str) and len(response) > 5
+
+
+def test_calendar_command_response(monkeypatch, tmp_path):
+    monkeypatch.setattr(database.settings.__class__, "database_path", tmp_path / "bandes.db")
+    database.initialize_database()
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+    with database.connection() as conn:
+        conn.execute(
+            """INSERT INTO opportunities
+               (canonical_url, source, title, summary, record_type, category, deadline, matched_recipient, status, created_at, updated_at)
+               VALUES ('https://example.com/job', 'test', 'Graduate Trainee IT', 'Summary', 'opportunity', 'job', ?, 'Feli', 'active', ?, ?)""",
+            (future, future, future),
+        )
+    from app.routers.internal import receive_whatsapp_message
+    from app.schemas import WhatsAppInbound
+    inbound = WhatsAppInbound(
+        chat_name="The Bandeees",
+        sender="263771111111",
+        message="/calendar",
+        urls=[],
+    )
+    result = receive_whatsapp_message(inbound, token=settings.internal_api_token)
+    assert "Graduate Trainee IT (Feli)" in result["completion"]["reply"]
+    assert "📅 Bandes Upcoming Calendar & Deadlines:" in result["completion"]["reply"]
+
     assert notifications._claim_pending() == []

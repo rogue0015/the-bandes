@@ -20,6 +20,17 @@ DATE_PATTERNS = (
     (re.compile(r"\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b"), "%Y-%m-%d"),
     (re.compile(r"\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b"), "%d-%m-%Y"),
 )
+MONTHS_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10,
+    "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+_MONTH_REGEX = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+NATURAL_DATE_PATTERNS = (
+    re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_REGEX})(?:\s+(20\d{{2}}))?\b", re.IGNORECASE),
+    re.compile(rf"\b({_MONTH_REGEX})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(20\d{{2}}))?\b", re.IGNORECASE),
+)
 OPPORTUNITY_ACTIONS = (
     "apply now",
     "apply by",
@@ -112,10 +123,10 @@ def _parse_deadline(text: str) -> str | None:
     lowered = text.lower()
     marker = re.search(
         r"(?:deadline|closing date|applications? (?:close|end)|apply by|due date)"
-        r"[^.\n]{0,80}",
+        r"[^.\n]{0,120}",
         lowered,
     )
-    search_area = text[marker.start() : marker.end() + 40] if marker else text[:5000]
+    search_area = text[marker.start() : marker.end() + 80] if marker else text[:8000]
     for pattern, _ in DATE_PATTERNS:
         match = pattern.search(search_area)
         if not match:
@@ -133,6 +144,30 @@ def _parse_deadline(text: str) -> str | None:
             ).isoformat()
         except ValueError:
             logger.info("Ignored an invalid date while extracting a deadline")
+
+    current_year = datetime.now(ZoneInfo(settings.timezone)).year
+    for pattern in NATURAL_DATE_PATTERNS:
+        match = pattern.search(search_area)
+        if not match:
+            continue
+        if pattern is NATURAL_DATE_PATTERNS[0]:
+            day_str, month_str, year_str = match.groups()
+        else:
+            month_str, day_str, year_str = match.groups()
+        month = MONTHS_MAP.get(month_str.lower())
+        if not month:
+            continue
+        day = int(day_str)
+        year = int(year_str) if year_str else current_year
+        try:
+            return datetime.combine(
+                datetime(year, month, day).date(),
+                time(23, 59),
+                tzinfo=ZoneInfo(settings.timezone),
+            ).isoformat()
+        except ValueError:
+            logger.info("Ignored an invalid natural date while extracting a deadline")
+
     return None
 
 
@@ -195,8 +230,8 @@ def _gemini_extract(
         f"Source URL: {url}\nPage text:\n{page_text}"
     )
     endpoint = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        "gemini-2.5-flash:generateContent"
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{settings.gemini_model}:generateContent"
     )
     parts = [{"text": prompt}]
     for attachment in media or []:
@@ -318,18 +353,22 @@ def _gemini_extract(
         if not isinstance(deadline, str):
             result["deadline"] = None
             return result
-        if "T" not in deadline:
-            parsed_date = datetime.fromisoformat(deadline).date()
-            parsed = datetime.combine(
-                parsed_date,
-                time(23, 59),
-                tzinfo=ZoneInfo(settings.timezone),
-            )
-        else:
-            parsed = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=ZoneInfo(settings.timezone))
-        result["deadline"] = parsed
+        try:
+            if "T" not in deadline:
+                parsed_date = datetime.fromisoformat(deadline).date()
+                parsed = datetime.combine(
+                    parsed_date,
+                    time(23, 59),
+                    tzinfo=ZoneInfo(settings.timezone),
+                )
+            else:
+                parsed = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=ZoneInfo(settings.timezone))
+            result["deadline"] = parsed
+        except (ValueError, TypeError):
+            local_parsed = _parse_deadline(deadline)
+            result["deadline"] = datetime.fromisoformat(local_parsed) if local_parsed else None
     return result
 
 
@@ -420,3 +459,86 @@ def extract_channel_post(
     result["url"] = url
     result["source"] = f"whatsapp_channel:{channel_name}"
     return result
+
+
+def ask_feli_ai(message: str) -> str:
+    """Generate an affectionate, supportive, and helpful conversational AI response to Feli."""
+    prompt = (
+        "You are an affectionate, warm, encouraging, and helpful AI assistant for Feli "
+        "(whom Brandon dearly loves and affectionately calls his Queen Feli). "
+        "Feli is an aspiring IT professional interested in entry-level IT, tech support, "
+        "and software opportunities. Keep your answer natural, warm, polite, and helpful. "
+        "Do not write overly long walls of text; keep it concise like a thoughtful WhatsApp message.\n\n"
+        f"Feli's message: {message}"
+    )
+    if settings.gemini_api_key:
+        try:
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{settings.gemini_model}:generateContent"
+            )
+            response = requests.post(
+                endpoint,
+                headers={"x-goog-api-key": settings.gemini_api_key},
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=(5, 20),
+            )
+            if response.status_code == 200:
+                data = response.json()
+                candidates = data.get("candidates", [])
+                if candidates:
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    if parts and "text" in parts[0]:
+                        return parts[0]["text"].strip()
+        except Exception as exc:
+            logger.warning("Feli conversational AI generation encountered an error: %s", exc)
+
+    return (
+        "Hello Queen Feli! ❤️ I'm right here with you. "
+        "I'm keeping track of all your IT opportunities, upcoming deadlines, and updates. "
+        "How can I help you right now?"
+    )
+
+
+def extract_group_media(
+    message: str,
+    media: list[dict],
+    urls: list[str] | None = None,
+    sender: str = "",
+) -> dict:
+    html = (
+        "<main><h1>WhatsApp Group Media</h1><p>"
+        + html_lib.escape(BeautifulSoup(message or "Group media attachment", "html.parser").get_text(" ", strip=True))
+        + "</p></main>"
+    )
+    url = f"https://whatsapp.com/group/media/{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    if urls:
+        try:
+            final_url, page_html = _fetch_page(urls[0])
+            url = final_url
+            html = f"{page_html}\n{html}"
+        except Exception as exc:
+            logger.warning("Could not retrieve URL linked in group media message: %s", exc)
+
+    if settings.gemini_api_key:
+        result = _gemini_extract(url, html, media=media)
+        if result:
+            result = _find_deadline(result, url, html, media=media)
+            result["url"] = url
+            result["source"] = "group_media"
+            return result
+
+    # Fallback when Gemini is unavailable or returns None
+    parsed_deadline = _parse_deadline(message or "")
+    return {
+        "url": url,
+        "title": (message[:100].strip() or "Group document/media opportunity"),
+        "organization": None,
+        "summary": message[:500] or "Media shared in group. Open WhatsApp to view original document.",
+        "record_type": "opportunity" if parsed_deadline else "article",
+        "category": "opportunity",
+        "location": None,
+        "eligibility": None,
+        "deadline": datetime.fromisoformat(parsed_deadline) if parsed_deadline else None,
+        "source": "group_media",
+    }
